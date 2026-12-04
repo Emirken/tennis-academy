@@ -1371,7 +1371,8 @@ import {
   exportToExcel,
   exportStudentAttendanceToExcel
 } from '@/services/attendanceArchive'
-import { syncGroupSchedule } from '@/services/groupScheduleSync'
+import { syncGroupSchedule, skippedLessonsWarning } from '@/services/groupScheduleSync'
+import { isLessonDoc, type RawReservationDoc } from '@/utils/dailyReservationLimit'
 import { normalizeForComparison, groupToStudentFormat } from '@/utils/scheduleFormats'
 import { resolveGroupExitOnSave } from '@/utils/studentGroupExit'
 import { needsParentInfo } from '@/utils/parentInfo'
@@ -1405,6 +1406,8 @@ import { useScheduleSettings } from '@/composables/useScheduleSettings'
 import type { ArchiveReason, AttendanceRecord } from '@/types/attendanceArchive'
 import {
   loadOccupiedSlots,
+  fetchReservationsInRange,
+  findSlotConflict,
   normalizeCourtToCourt,
   getSelectableTimeOptions,
   getSelectableCourtOptions,
@@ -2172,12 +2175,28 @@ const getBalanceColor = (balance: number | undefined) => {
 }
 
 // Rezervasyon oluşturma fonksiyonları
-const createGroupReservations = async (student: Student, weeklyPlan: WeeklyPlan[], fromToday: boolean = false): Promise<void> => {
+const createGroupReservations = async (
+  student: Student,
+  weeklyPlan: WeeklyPlan[],
+  fromToday: boolean = false,
+  skippedOut: string[] = []
+): Promise<void> => {
   try {
     const today = new Date()
     today.setHours(0, 0, 0, 0) // Günün başlangıcı
     const endDate = new Date()
     endDate.setMonth(today.getMonth() + 12) // 1 yıl ileri (12 ay)
+
+    // Kort kiralaması guard'ı (groupScheduleSync paritesi): aynı kort + saatte
+    // aktif kiralama olan güne ders yazılmaz. Okuma hatasında dersler üretilir.
+    let rentals: RawReservationDoc[] = []
+    try {
+      rentals = (await fetchReservationsInRange(today, endDate)).filter(r => !isLessonDoc(r))
+    } catch (e) {
+      console.error('Kort kiralamaları okunamadı (guard devre dışı):', e)
+    }
+    const localYmd = (d: Date) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 
     // Eğer fromToday true ise bugünden başla (güncelleme işlemleri için)
     // Değilse student.joinDate'den başla (yeni kayıt için)
@@ -2191,6 +2210,12 @@ const createGroupReservations = async (student: Student, weeklyPlan: WeeklyPlan[
       const courtId = convertCourtIdToScheduleFormat(plan.court)
 
       await Promise.all(dates.map(async date => {
+        const dateKey = localYmd(date)
+        if (findSlotConflict(rentals, { courtId: plan.court, dateKey, startTime: plan.time }, { rentalsOnly: true })) {
+          skippedOut.push(`${dateKey.split('-').reverse().join('.')} ${plan.time} ${courtId}`)
+          return
+        }
+
         const reservationData = {
           studentId: student.id,
           studentName: `${student.firstName} ${student.lastName}`,
@@ -3143,23 +3168,26 @@ const saveStudentChanges = async (): Promise<void> => {
       updatedAt: serverTimestamp()
     })
 
+    // Kort kiralaması olduğu için ders yazılmayan slotlar (kayıt sonunda uyarı).
+    const skippedSlots: string[] = []
+
     // 3. Yeni grup rezervasyonları oluştur (sync kullanılmayacaksa - tek öğrenci için)
     if (groupSchedule && validWeeklyPlan.length > 0 && !willRunSync) {
       await createGroupReservations({
         ...oldStudent,
         groupAssignment,
         groupSchedule
-      }, validWeeklyPlan, true) // fromToday: true - sadece bugünden itibaren rezervasyon oluştur
+      }, validWeeklyPlan, true, skippedSlots) // fromToday: true - sadece bugünden itibaren rezervasyon oluştur
     }
 
     // 4. GRUP PROGRAM SENKRONİZASYONU - merkezi sync servisi
     // Aynı grupta program değiştiyse: Group.schedule + tüm üyeler + rezervasyonlar + courtSchedule güncellenir
     if (willRunSync && groupAssignment) {
       console.log('🔄 Grup programı değişti, sync servisi ile tüm veriler güncelleniyor...')
-      await syncGroupSchedule(groupAssignment, validWeeklyPlan, {
+      skippedSlots.push(...await syncGroupSchedule(groupAssignment, validWeeklyPlan, {
         fromToday: true,
         membershipType: editForm.value.membershipType
-      })
+      }))
       // Tüm grup üyelerinin profilleri Firestore'da güncellendi - local state'i yenile
       // ki diğer üyelerin profilleri açıldığında güncel program görünsün
       await fetchStudents()
@@ -3250,6 +3278,7 @@ const saveStudentChanges = async (): Promise<void> => {
     successMessage.value = willRunSync
       ? 'Öğrenci ve grup programı güncellendi! Tüm grup üyelerinin profilleri yenilendi.'
       : 'Öğrenci bilgileri başarıyla güncellendi!'
+    if (skippedSlots.length > 0) successMessage.value += ` ${skippedLessonsWarning(skippedSlots)}`
     successSnackbar.value = true
     isEditMode.value = false
   } catch (error) {

@@ -469,7 +469,7 @@ import {
   exportToExcel,
   exportGroupAttendanceToExcel
 } from '@/services/attendanceArchive'
-import { syncGroupSchedule, createFutureGroupReservations } from '@/services/groupScheduleSync'
+import { syncGroupSchedule, createFutureGroupReservations, skippedLessonsWarning } from '@/services/groupScheduleSync'
 import { groupToStudentFormat, courtToKFormat } from '@/utils/scheduleFormats'
 import type { ArchiveReason, AttendanceRecord } from '@/types/attendanceArchive'
 import {
@@ -867,10 +867,11 @@ const saveGroup = async () => {
     // silme HİÇ çalışmıyor, eski kayıtlar takvimde kalıyordu.
     if (isUpdate && groupId) {
       console.log('🔄 Grup programı sync servisi ile güncelleniyor...')
-      await syncGroupSchedule(groupId, groupFormData.value.schedule, {
+      const skippedSlots = await syncGroupSchedule(groupId, groupFormData.value.schedule, {
         fromToday: false,
         membershipType: groupFormData.value.membershipType
       })
+      if (skippedSlots.length > 0) showSnackbar(skippedLessonsWarning(skippedSlots), 'warning')
     }
 
     closeGroupDialog()
@@ -1057,6 +1058,7 @@ const addMemberToGroup = async () => {
     // YENİ ÜYE İÇİN GELECEK REZERVASYONLARI OLUŞTUR
     // -----------------------------------------------------------------------
     let reservationsCreated = true
+    const skippedSlots: string[] = []
     if (selectedGroup.value.id && selectedGroup.value.schedule.length > 0) {
        console.log(`➕ Yeni üye (${newMember.name}) için rezervasyonlar oluşturuluyor...`)
        try {
@@ -1066,7 +1068,8 @@ const addMemberToGroup = async () => {
            [{ ...newMember, email: (student as any).email || '' }],
            selectedGroup.value.membershipType,
            true,
-           selectedGroup.value.name || ''
+           selectedGroup.value.name || '',
+           skippedSlots
          )
        } catch (resErr) {
          reservationsCreated = false
@@ -1074,7 +1077,9 @@ const addMemberToGroup = async () => {
        }
     }
 
-    if (reservationsCreated) {
+    if (skippedSlots.length > 0) {
+      showSnackbar(`Üye gruba eklendi. ${skippedLessonsWarning(skippedSlots)}`, 'warning')
+    } else if (reservationsCreated) {
       showSnackbar('Üye gruba eklendi, haftalık program atandı ve rezervasyonlar oluşturuldu', 'success')
     } else {
       showSnackbar('Üye eklendi ama rezervasyonlar oluşturulamadı — öğrenci dashboard açıldığında otomatik denenecek', 'warning')

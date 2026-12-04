@@ -593,6 +593,7 @@ import { useDisplay } from 'vuetify'
 import { collection, query, where, getDocs, orderBy, doc, getDoc, updateDoc, serverTimestamp, Timestamp } from 'firebase/firestore'
 import { db } from '@/services/firebase'
 import { commitAdminCourtRental } from '@/services/reservationDayLock'
+import { fetchReservationsOnDay, findSlotConflict } from '@/services/courtAvailability'
 import { docsWithId } from '@/utils/docWithId'
 import { useMembershipTypesStore } from '@/store/modules/membershipTypes'
 import { useGroupsStore } from '@/store/modules/groups'
@@ -1601,38 +1602,6 @@ const onStudentSelected = (studentId: string) => {
   }
 }
 
-// Check if a time slot conflicts with existing reservations
-const checkTimeConflict = (courtId: string, date: string, startTime: string, endTime: string): boolean => {
-  const selectedDate = new Date(date)
-  const [startHour, startMinute] = startTime.split(':').map(Number)
-  const [endHour, endMinute] = endTime.split(':').map(Number)
-
-  // Get reservations for the selected court and date
-  const conflictingReservations = calendarEvents.value.filter(event => {
-    const eventDate = new Date(event.start)
-    if (event.courtId !== courtId || eventDate.toDateString() !== selectedDate.toDateString()) {
-      return false
-    }
-
-    const eventStartHour = event.start.getHours()
-    const eventStartMinute = event.start.getMinutes()
-    const eventEndHour = event.end.getHours()
-    const eventEndMinute = event.end.getMinutes()
-
-    // Convert to minutes for easier comparison
-    const newStartMinutes = startHour * 60 + startMinute
-    const newEndMinutes = endHour * 60 + endMinute
-    const existingStartMinutes = eventStartHour * 60 + eventStartMinute
-    const existingEndMinutes = eventEndHour * 60 + eventEndMinute
-
-    // Check for overlap
-    // Two intervals overlap if: start1 < end2 && start2 < end1
-    return newStartMinutes < existingEndMinutes && existingStartMinutes < newEndMinutes
-  })
-
-  return conflictingReservations.length > 0
-}
-
 const saveReservation = async () => {
   if (!formValid.value) {
     showSnackbar('Lütfen tüm zorunlu alanları doldurun', 'error')
@@ -1642,22 +1611,35 @@ const saveReservation = async () => {
   // Bitiş saati artık formda sorulmuyor — başlangıçtan +1 saat türetilir.
   reservationForm.value.endTime = addOneHour(reservationForm.value.startTime)
 
-  // Check for time conflicts before saving
-  const hasConflict = checkTimeConflict(
-    reservationForm.value.courtId,
-    reservationForm.value.date,
-    reservationForm.value.startTime,
-    reservationForm.value.endTime
-  )
-
-  if (hasConflict) {
-    showSnackbar('Bu kort, tarih ve saat aralığında zaten bir rezervasyon mevcut', 'error')
-    return
-  }
-
+  if (isSaving.value) return
   isSaving.value = true
 
   try {
+    // Çakışma kontrolü CANLI veriye karşı yapılır. Eskiden calendarEvents'e
+    // bakılıyordu; o liste yalnız ekranda yüklü aralığı tutar ve onay bekleyen
+    // (pending) talepleri içermez → başka bir haftaya ya da bekleyen bir talebin
+    // üstüne ikinci kayıt açılabiliyordu (canlıda aynı kort + saate iki kayıt).
+    const dayReservations = await fetchReservationsOnDay(reservationForm.value.date)
+    const conflict = findSlotConflict(
+      dayReservations,
+      {
+        courtId: reservationForm.value.courtId,
+        dateKey: reservationForm.value.date,
+        startTime: reservationForm.value.startTime,
+        endTime: reservationForm.value.endTime
+      },
+      groupsStore.isReady() ? { existingGroupIds: groupsStore.existingGroupIds } : {}
+    )
+    if (conflict) {
+      showSnackbar(
+        conflict.status === 'pending'
+          ? 'Bu kort ve saat için onay bekleyen bir rezervasyon talebi var. Önce talebi onaylayın ya da reddedin.'
+          : 'Bu kort, tarih ve saat aralığında zaten bir rezervasyon mevcut',
+        'error'
+      )
+      return
+    }
+
     // Determine student name
     let studentName = ''
     let studentFirstName = ''

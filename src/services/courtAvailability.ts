@@ -1,5 +1,12 @@
 import { collection, getDocs, query, where } from 'firebase/firestore'
 import { db } from '@/services/firebase'
+import {
+  isLessonDoc,
+  isOrphanGroupReservation,
+  isSlotBlockingReservation,
+  normalizeReservationDate,
+  type RawReservationDoc,
+} from '@/utils/dailyReservationLimit'
 
 export interface OccupiedSlot {
   day: string
@@ -266,6 +273,79 @@ export const isSlotOccupied = (
       slot.court === normalizedCourt
   ) || null
 }
+
+// --------------------------------------------------------------------------
+// Tarihli slot çakışması (CANLI rezervasyonlara karşı)
+//
+// Yukarıdaki haftalık doluluk yalnız grup/öğrenci PROGRAMLARINI bilir; tek
+// seferlik kort kiralamalarını görmez. Canlı olay (2026-12): grup dersi mevcut
+// bir kiralamanın üstüne üretildi; admin takviminden elle kiralama ise yalnız
+// ekranda yüklü haftaya (ve pending'siz listeye) bakıp dolu slota yazdı. Bir
+// slota yazan HER yol yazmadan önce bu kontrolden geçer.
+// --------------------------------------------------------------------------
+
+export interface SlotQuery {
+  courtId: string
+  /** Yerel gün, 'YYYY-MM-DD' */
+  dateKey: string
+  startTime: string
+  /** Yoksa başlangıç + 60 dk */
+  endTime?: string
+}
+
+const toMinutes = (time: unknown): number | null => {
+  const match = /^(\d{1,2}):(\d{2})/.exec(String(time ?? ''))
+  return match ? Number(match[1]) * 60 + Number(match[2]) : null
+}
+
+/**
+ * Verilen slotu (kort + gün + saat aralığı) DOLU tutan ilk kaydı döndürür;
+ * yoksa null. Doluluk ölçütü isSlotBlockingReservation (pending dahil).
+ *
+ *  - `rentalsOnly`: dersleri yok say. Ders üretimi bunu kullanır — dersler
+ *    arası çakışma haftalık program editöründe çözülür, burada yalnız
+ *    kiralamaya bakılır.
+ *  - `existingGroupIds`: verilirse silinmiş grubun yetim dersleri sayılmaz
+ *    (takvimde de gizlidirler).
+ */
+export const findSlotConflict = (
+  reservations: RawReservationDoc[],
+  slot: SlotQuery,
+  options: { rentalsOnly?: boolean; existingGroupIds?: Set<string> } = {}
+): RawReservationDoc | null => {
+  const court = normalizeCourtToK(slot.courtId)
+  const start = toMinutes(slot.startTime)
+  if (start === null) return null
+  const end = toMinutes(slot.endTime) ?? start + 60
+
+  return reservations.find(r => {
+    if (!isSlotBlockingReservation(r)) return false
+    if (options.rentalsOnly && isLessonDoc(r)) return false
+    if (options.existingGroupIds && isOrphanGroupReservation(r, options.existingGroupIds)) return false
+    if (normalizeCourtToK(String(r.courtId ?? '')) !== court) return false
+
+    // Kiralamalar dateKey taşır; dersler taşımaz → date alanının yerel günü.
+    const day = typeof r.dateKey === 'string' && r.dateKey ? r.dateKey : normalizeReservationDate(r.date)
+    if (day !== slot.dateKey) return false
+
+    const rStart = toMinutes(r.startTime)
+    if (rStart === null) return false
+    const rEnd = toMinutes(r.endTime) ?? rStart + 60
+    return start < rEnd && rStart < end
+  }) ?? null
+}
+
+/** [from, to] aralığındaki TÜM rezervasyon kayıtları (dersler + kiralamalar). */
+export const fetchReservationsInRange = async (from: Date, to: Date): Promise<RawReservationDoc[]> => {
+  const snapshot = await getDocs(
+    query(collection(db, 'reservations'), where('date', '>=', from), where('date', '<=', to))
+  )
+  return snapshot.docs.map(d => d.data() as RawReservationDoc)
+}
+
+/** Yerel günün [00:00, 23:59:59.999] aralığı — 'YYYY-MM-DD' girdisinden. */
+export const fetchReservationsOnDay = (dateKey: string): Promise<RawReservationDoc[]> =>
+  fetchReservationsInRange(new Date(`${dateKey}T00:00:00`), new Date(`${dateKey}T23:59:59.999`))
 
 /**
  * Get occupied info text for a slot

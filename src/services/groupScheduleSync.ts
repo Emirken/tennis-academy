@@ -19,7 +19,8 @@ import {
 } from 'firebase/firestore'
 import { db } from '@/services/firebase'
 import { dayToTurkish, courtToKFormat, courtFromKFormat, groupToStudentFormat, type ScheduleSlotBase } from '@/utils/scheduleFormats'
-import { normalizeReservationDate } from '@/utils/dailyReservationLimit'
+import { isLessonDoc, normalizeReservationDate, type RawReservationDoc } from '@/utils/dailyReservationLimit'
+import { fetchReservationsInRange, findSlotConflict } from '@/services/courtAvailability'
 import { dateBlockStatusForCourt, type RecurringCourtBlock } from '@/utils/recurringCourtBlocks'
 import { fetchRecurringBlocks } from '@/services/recurringBlocks'
 
@@ -303,7 +304,10 @@ export async function createFutureGroupReservations(
   members: GroupMember[],
   membershipType: string,
   fromToday: boolean = false,
-  groupName: string = ''
+  groupName: string = '',
+  // Kort kiralaması yüzünden ders YAZILMAYAN slotlar buraya eklenir
+  // ("05.12.2026 15:00 K3"); çağıran admin'e uyarı gösterir.
+  skippedOut: string[] = []
 ): Promise<number> {
   const validMembers = members
     .filter(m => m?.id)
@@ -332,6 +336,17 @@ export async function createFutureGroupReservations(
   } catch (e) {
     console.error('Periyodik kapatma kuralları okunamadı (guard devre dışı):', e)
   }
+  // Kort kiralaması guard'ı: aynı kort + saatte aktif (pending dahil) kiralama
+  // olan güne ders YAZILMAZ — kiralama önce alınmıştır. Canlı olay (5 Ara 2026):
+  // yeni grup, iki saat önce onaylanmış kiralamanın üstüne ders üretti. Okuma
+  // hatasında periyodik guard ile aynı taraf: dersler üretilir.
+  let rentals: RawReservationDoc[] = []
+  try {
+    rentals = (await fetchReservationsInRange(today, endWindow)).filter(r => !isLessonDoc(r))
+  } catch (e) {
+    console.error('Kort kiralamaları okunamadı (guard devre dışı):', e)
+  }
+  const skippedSlots = new Set<string>()
   const localYmdOf = (d: Date): string => {
     const y = d.getFullYear()
     const m = String(d.getMonth() + 1).padStart(2, '0')
@@ -371,6 +386,12 @@ export async function createFutureGroupReservations(
       const endDateTime = new Date(startDateTime)
       endDateTime.setMinutes(endDateTime.getMinutes() + lessonDuration)
       const endTime = `${endDateTime.getHours().toString().padStart(2, '0')}:${endDateTime.getMinutes().toString().padStart(2, '0')}`
+
+      const dateKey = localYmdOf(date)
+      if (findSlotConflict(rentals, { courtId: slot.court, dateKey, startTime: slot.time, endTime }, { rentalsOnly: true })) {
+        skippedSlots.add(`${dateKey.split('-').reverse().join('.')} ${slot.time} ${courtToKFormat(slot.court)}`)
+        continue
+      }
 
       for (const member of validMembers) {
         pendingReservations.push({
@@ -414,6 +435,11 @@ export async function createFutureGroupReservations(
         })
       }
     }
+  }
+
+  skippedOut.push(...skippedSlots)
+  if (skippedSlots.size > 0) {
+    console.warn('⚠️ Kort kiralaması olan slotlara ders yazılmadı:', [...skippedSlots])
   }
 
   if (pendingReservations.length === 0) return 0
@@ -497,7 +523,7 @@ export async function syncGroupSchedule(
   groupId: string,
   newSchedule: ScheduleSlotBase[],
   options?: SyncGroupScheduleOptions
-): Promise<void> {
+): Promise<string[]> {
   const normalizedSchedule = toGroupFormat(newSchedule)
 
   const groupRef = doc(db, 'groups', groupId)
@@ -523,8 +549,9 @@ export async function syncGroupSchedule(
   await deleteFutureGroupReservations(groupId)
 
   // 3. Create new reservations (if schedule and members exist)
+  const skippedSlots: string[] = []
   if (normalizedSchedule.length > 0 && members.length > 0) {
-    await createFutureGroupReservations(groupId, normalizedSchedule, members, membershipType, fromToday, groupName)
+    await createFutureGroupReservations(groupId, normalizedSchedule, members, membershipType, fromToday, groupName, skippedSlots)
   }
 
   // 4. Update all members' membershipType, groupAssignment and groupSchedule.weeklyPlan
@@ -542,4 +569,15 @@ export async function syncGroupSchedule(
   })
   await Promise.all(updatePromises)
   console.log(`✅ ${members.length} öğrenci profili güncellendi (membershipType=${membershipType}, groupAssignment=${groupId})`)
+
+  // Kort kiralaması yüzünden ders yazılmayan slotlar (çağıran uyarı gösterir).
+  return skippedSlots
+}
+
+/** Admin'e gösterilecek uyarı metni; atlanan slot yoksa boş string. */
+export function skippedLessonsWarning(skippedSlots: string[]): string {
+  if (skippedSlots.length === 0) return ''
+  const shown = skippedSlots.slice(0, 5).join(', ')
+  const rest = skippedSlots.length > 5 ? ` (+${skippedSlots.length - 5})` : ''
+  return `Kort kiralaması olan saatlere ders yazılmadı: ${shown}${rest}. Dersi istiyorsanız önce kiralamayı iptal edin.`
 }
