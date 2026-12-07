@@ -1056,6 +1056,37 @@
               <v-icon icon="mdi-microsoft-excel" class="mr-1" />
               Yoklama İndir
             </v-btn>
+            <!-- Rezervasyon engeli: gelmeyen öğrenciye 3/5/7 gün; sürerken kaldırılabilir -->
+            <template v-if="selectedStudent">
+              <v-btn
+                  v-if="isReservationBanActive(selectedStudent.reservationBanUntil)"
+                  class="ml-1"
+                  color="error"
+                  variant="tonal"
+                  :loading="banSaving"
+                  :title="`${formatBanUntil(selectedStudent.reservationBanUntil)} tarihine kadar rezervasyon yapamaz`"
+                  @click="handleClearReservationBan"
+              >
+                <v-icon icon="mdi-cancel" class="mr-1" />
+                Engeli Kaldır ({{ formatBanUntil(selectedStudent.reservationBanUntil) }})
+              </v-btn>
+              <v-menu v-else>
+                <template #activator="{ props }">
+                  <v-btn v-bind="props" class="ml-1" color="error" variant="tonal" :loading="banSaving">
+                    <v-icon icon="mdi-cancel" class="mr-1" />
+                    Rezervasyon Engeli
+                  </v-btn>
+                </template>
+                <v-list density="compact">
+                  <v-list-item
+                      v-for="days in RESERVATION_BAN_DAYS"
+                      :key="days"
+                      :title="`${days} gün`"
+                      @click="handleApplyReservationBan(days)"
+                  />
+                </v-list>
+              </v-menu>
+            </template>
             <v-spacer />
             <v-btn color="red" variant="text" @click="showStudentDetailsDialog = false">Kapat</v-btn>
           </div>
@@ -1403,6 +1434,13 @@ import {
 import { buildCsv, downloadCsv } from '@/utils/csv'
 import type { ParentRelation } from '@/types/user'
 import { useScheduleSettings } from '@/composables/useScheduleSettings'
+import { applyReservationBan, clearReservationBan } from '@/services/reservationBan'
+import {
+  RESERVATION_BAN_DAYS,
+  formatBanUntil,
+  isReservationBanActive,
+  type ReservationBanDays,
+} from '@/utils/reservationBan'
 import type { ArchiveReason, AttendanceRecord } from '@/types/attendanceArchive'
 import {
   loadOccupiedSlots,
@@ -1454,6 +1492,8 @@ interface Student extends StudentRegistrationInfo {
   createdAt: Date
   updatedAt: Date
   lastLoginAt?: Date
+  // Rezervasyon engelinin bittiği an (yok/geçmiş → engel yok)
+  reservationBanUntil?: Date | null
 }
 
 // Reactive state
@@ -2681,7 +2721,8 @@ const fetchStudents = async (): Promise<void> => {
             role: data.role,
             createdAt: data.createdAt?.toDate() || new Date(),
             updatedAt: data.updatedAt?.toDate() || new Date(),
-            lastLoginAt: data.lastLoginAt?.toDate()
+            lastLoginAt: data.lastLoginAt?.toDate(),
+            reservationBanUntil: data.reservationBanUntil?.toDate?.() ?? null
           }
 
           fetchedStudents.push(student)
@@ -2900,6 +2941,55 @@ const createNewStudent = async () => {
     successSnackbar.value = true
   } finally {
     savingChanges.value = false
+  }
+}
+
+// Rezervasyon engeli (rezervasyona gelmeyen öğrenci). selectedStudent canlı
+// snapshot'tan beslenmediği için sonuç elle geri yazılır.
+const banSaving = ref(false)
+
+const setSelectedBan = (studentId: string, until: Date | null) => {
+  if (selectedStudent.value?.id === studentId) {
+    selectedStudent.value = { ...selectedStudent.value, reservationBanUntil: until }
+  }
+}
+
+const handleApplyReservationBan = async (days: ReservationBanDays) => {
+  const student = selectedStudent.value
+  if (!student || banSaving.value) return
+  if (!confirm(
+    `${student.firstName} ${student.lastName} için ${days} gün rezervasyon engeli konulsun mu?\n\nÖğrenciye bildirim gönderilir.`
+  )) return
+
+  banSaving.value = true
+  try {
+    const until = await applyReservationBan(student.id, days)
+    setSelectedBan(student.id, until)
+    successMessage.value = `${days} gün rezervasyon engeli konuldu`
+  } catch (error) {
+    console.error('Rezervasyon engeli konulamadı:', error)
+    successMessage.value = 'Rezervasyon engeli konulamadı. Lütfen tekrar deneyin.'
+  } finally {
+    successSnackbar.value = true
+    banSaving.value = false
+  }
+}
+
+const handleClearReservationBan = async () => {
+  const student = selectedStudent.value
+  if (!student || banSaving.value) return
+
+  banSaving.value = true
+  try {
+    await clearReservationBan(student.id)
+    setSelectedBan(student.id, null)
+    successMessage.value = 'Rezervasyon engeli kaldırıldı'
+  } catch (error) {
+    console.error('Rezervasyon engeli kaldırılamadı:', error)
+    successMessage.value = 'Rezervasyon engeli kaldırılamadı. Lütfen tekrar deneyin.'
+  } finally {
+    successSnackbar.value = true
+    banSaving.value = false
   }
 }
 

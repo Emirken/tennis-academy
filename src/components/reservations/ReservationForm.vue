@@ -1,6 +1,16 @@
 <template>
   <div class="reservation-form">
     <v-alert
+        v-if="banMessage"
+        type="error"
+        variant="tonal"
+        density="compact"
+        class="mb-4"
+    >
+      <div class="text-body-2">{{ banMessage }}</div>
+    </v-alert>
+
+    <v-alert
         :type="openReservationRange ? 'info' : 'warning'"
         variant="tonal"
         density="compact"
@@ -88,7 +98,7 @@
           variant="flat"
           size="large"
           :loading="loading"
-          :disabled="!valid"
+          :disabled="!valid || !!banMessage"
           block
           class="view-color reservation-submit-btn"
       >
@@ -153,6 +163,11 @@ import {
   type RecurringCourtBlock,
 } from '@/utils/recurringCourtBlocks'
 import { fetchRecurringBlocks } from '@/services/recurringBlocks'
+import {
+  isReservationBanActive,
+  reservationBanBlockedMessage,
+  type BanUntilValue,
+} from '@/utils/reservationBan'
 
 // Rezervasyon başarıyla oluşturulduğunda ebeveyne haber verir (sayfa kendi
 // başarı dialogunu açar; dashboard dialog'u kapatıp takvimi yeniler).
@@ -220,6 +235,14 @@ const openReservationInfoText = computed(() => {
     day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit'
   })
   return `Rezervasyon sistemi şu an kapalı. Bir sonraki açılış: ${formattedNext}.`
+})
+
+// Rezervasyon engeli: rezervasyona gelmediği için admin'in engellediği öğrenci
+// engel bitene kadar gönderemez (asıl zorlama firestore.rules). authStore.user
+// canlı dinlenir ve `now` tick'ler → engel konunca/dolunca form kendiliğinden güncellenir.
+const banMessage = computed(() => {
+  const until = (authStore.user as { reservationBanUntil?: BanUntilValue } | null)?.reservationBanUntil
+  return isReservationBanActive(until, now.value) ? reservationBanBlockedMessage(until) : ''
 })
 
 // Computed properties
@@ -418,6 +441,13 @@ const submitReservation = async () => {
 
   // Rezervasyon penceresi kontrolü — tarayıcı saatini submit anında tekrar doğrula
   now.value = new Date()
+
+  if (banMessage.value) {
+    errorMessage.value = banMessage.value
+    errorSnackbar.value = true
+    return
+  }
+
   if (!isReservationDateOpen(dateKey, now.value)) {
     const range = openReservationRange.value
     errorMessage.value = range
@@ -574,8 +604,12 @@ const submitReservation = async () => {
 
   } catch (error) {
     console.error('Rezervasyon hatası:', error)
+    now.value = new Date()
     if (!isDayLockConflictError(error)) {
       errorMessage.value = 'Rezervasyon oluşturulurken hata oluştu. Lütfen tekrar deneyin.'
+    } else if (banMessage.value) {
+      // Kural reddi: form açıkken admin engel koymuş (ya da cihaz saati ileride).
+      errorMessage.value = banMessage.value
     } else {
       // Kural reddi: o gün aktif kayıt varsa (ör. eşzamanlı ikinci gönderim)
       // günde-bir limiti; yoksa pencere sunucu saatine göre kapalı (cihaz saati sapmış).

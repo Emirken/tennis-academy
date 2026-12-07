@@ -207,6 +207,17 @@ service cloud.firestore {
              resource.data.get('userId', null) == request.auth.uid;
     }
 
+    // Rezervasyon engeli: rezervasyona gelmeyen öğrenciye admin'in öğrenci
+    // profilinden verdiği geçici engel (users.reservationBanUntil). Bitiş anı
+    // sunucu saatinden ilerideyse öğrenci kendi adına kort kiralayamaz; süre
+    // dolunca kendiliğinden kalkar. Alanı yalnız admin/boss yazabilir
+    // (isAllowedSelfUpdate listesinde yok).
+    function isReservationBanned() {
+      let until = get(/databases/$(database)/documents/users/$(request.auth.uid))
+                    .data.get('reservationBanUntil', null);
+      return until is timestamp && until > request.time;
+    }
+
     // Öğrencinin kendi adına açtığı, onay bekleyen kort kiralaması. Alan
     // listesi ReservationForm.vue'nun yazdığıyla birebir; tarih dateKey'e
     // bağlı ve sunucu saatine göre açık pencerede; aynı batch'te o günün
@@ -223,6 +234,7 @@ service cloud.firestore {
         isValidDateKey(d.get('dateKey', null)) &&
         d.get('date', null) == utcMidnightOf(d.dateKey) &&
         isInOpenReservationWindow(d.date, request.time) &&
+        !isReservationBanned() &&
         existsAfter(dayLockPath(lockId)) &&
         getAfter(dayLockPath(lockId)).data.get('reservationId', null) == reservationId;
     }

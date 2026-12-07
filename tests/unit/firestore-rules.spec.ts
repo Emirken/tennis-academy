@@ -155,6 +155,41 @@ describe('Firestore Rules - Günde-bir kort rezervasyonu kilidi', () => {
             expect(await readAsAdmin(`reservationDayLocks/${STUDENT}_${DAY}`)).toMatchObject({ reservationId: 'r1' })
         })
 
+        // Rezervasyon engeli (users.reservationBanUntil). Bu karşılaştırma dondurulmuş
+        // pencere saatini değil emülatörün GERÇEK request.time'ını kullanır.
+        it('rezervasyon engeli süren öğrenci → reddedilir, kayıt YAZILMAZ', async () => {
+            await seed((db) => db.doc(`users/${STUDENT}`).update({
+                reservationBanUntil: new Date(Date.now() + 60 * 60 * 1000)
+            }))
+            await assertFails(book(STUDENT, DAY, 'r1'))
+            expect(await readAsAdmin('reservations/r1')).toBeUndefined()
+        })
+
+        it('rezervasyon engeli dolmuş öğrenci → başarılı', async () => {
+            await seed((db) => db.doc(`users/${STUDENT}`).update({
+                reservationBanUntil: new Date(Date.now() - 60 * 60 * 1000)
+            }))
+            await assertSucceeds(book(STUDENT, DAY, 'r1'))
+        })
+
+        it('engeli kaldırılmış (null) öğrenci → başarılı', async () => {
+            await seed((db) => db.doc(`users/${STUDENT}`).update({ reservationBanUntil: null }))
+            await assertSucceeds(book(STUDENT, DAY, 'r1'))
+        })
+
+        it('öğrenci kendi rezervasyon engelini kaldıramaz/değiştiremez', async () => {
+            await seed((db) => db.doc(`users/${STUDENT}`).update({
+                reservationBanUntil: new Date(Date.now() + 60 * 60 * 1000)
+            }))
+            await assertFails(dbAs(STUDENT).doc(`users/${STUDENT}`).update({ reservationBanUntil: null }))
+        })
+
+        it('admin öğrenciye rezervasyon engeli yazabilir', async () => {
+            await assertSucceeds(dbAs(ADMIN).doc(`users/${STUDENT}`).update({
+                reservationBanUntil: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000)
+            }))
+        })
+
         it('AYNI güne ikinci rezervasyon (farklı kort/saat) → reddedilir, ikinci kayıt YAZILMAZ', async () => {
             await assertSucceeds(book(STUDENT, DAY, 'r1'))
             await assertFails(book(STUDENT, DAY, 'r2', {
