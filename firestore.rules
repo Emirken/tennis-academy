@@ -218,6 +218,14 @@ service cloud.firestore {
       return until is timestamp && until > request.time;
     }
 
+    // Pasife alınan (users.status == 'inactive') öğrenci kendi adına kort
+    // kiralayamaz; admin yeniden aktife alınca kendiliğinden açılır. status
+    // alanını yalnız admin/boss yazabilir (isAllowedSelfUpdate listesinde yok).
+    function isInactiveStudent() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid))
+               .data.get('status', '') == 'inactive';
+    }
+
     // Öğrencinin kendi adına açtığı, onay bekleyen kort kiralaması. Alan
     // listesi ReservationForm.vue'nun yazdığıyla birebir; tarih dateKey'e
     // bağlı ve sunucu saatine göre açık pencerede; aynı batch'te o günün
@@ -235,6 +243,7 @@ service cloud.firestore {
         d.get('date', null) == utcMidnightOf(d.dateKey) &&
         isInOpenReservationWindow(d.date, request.time) &&
         !isReservationBanned() &&
+        !isInactiveStudent() &&
         existsAfter(dayLockPath(lockId)) &&
         getAfter(dayLockPath(lockId)).data.get('reservationId', null) == reservationId;
     }

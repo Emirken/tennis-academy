@@ -1405,7 +1405,13 @@ import {
 import { syncGroupSchedule, skippedLessonsWarning } from '@/services/groupScheduleSync'
 import { isLessonDoc, type RawReservationDoc } from '@/utils/dailyReservationLimit'
 import { normalizeForComparison, groupToStudentFormat } from '@/utils/scheduleFormats'
-import { resolveGroupExitOnSave } from '@/utils/studentGroupExit'
+import {
+  resolveGroupExitOnSave,
+  isGoingPassive,
+  passiveConfirmMessage,
+  isOnOrAfterDay,
+  groupIdsToLeave
+} from '@/utils/studentGroupExit'
 import { needsParentInfo } from '@/utils/parentInfo'
 import StudentRegistrationSection from '@/components/admin/students/StudentRegistrationSection.vue'
 import {
@@ -3133,6 +3139,15 @@ const saveStudentChanges = async (): Promise<void> => {
     newStatus: editForm.value.status,
   }, isGroupMembership)
 
+  // Pasife alma geri dönüşü zahmetli yan etkiler taşır → önce admin onayı.
+  const goingInactive = editForm.value.status === 'inactive'
+  if (
+    isGoingPassive(oldStudent.status, editForm.value.status) &&
+    !confirm(passiveConfirmMessage(`${oldStudent.firstName} ${oldStudent.lastName}`))
+  ) {
+    return
+  }
+
   const effectiveMembershipType = groupExit.effectiveMembershipType
   const isGroup = isGroupMembership(effectiveMembershipType)
   const groupAssignment:any = groupExit.effectiveGroupAssignment
@@ -3187,25 +3202,26 @@ const saveStudentChanges = async (): Promise<void> => {
 
     // 1. Program değiştiyse SADECE GELECEKTEKİ rezervasyonları sil (sync kullanılmayacaksa)
     // Sync kullanılacaksa syncGroupSchedule hepsini halleder
-    if (((hadGroup && !hasGroup) || groupChanged || weeklyPlanActuallyChanged) && !willRunSync) {
+    // Pasife alınan öğrencinin (hangi grupta olursa olsun) gelecek grup dersleri de silinir.
+    if (((hadGroup && !hasGroup) || groupChanged || weeklyPlanActuallyChanged || goingInactive) && !willRunSync) {
       console.log('🗑️ Öğrencinin GELECEKTEKİ grup rezervasyonları siliniyor...')
-      
+
       const today = new Date()
       today.setHours(0, 0, 0, 0)
-      
-      const reservationsRef = collection(db, 'reservations')
-      const q = query(
-        reservationsRef,
-        where('studentId', '==', studentId),
-        where('groupSchedule', '==', true),
-        where('date', '>=', today)
+
+      // Yalnız studentId ile sorgula; tür + tarih bellekte süzülür. Eski
+      // (studentId + groupSchedule + date>=) sorgusu bileşik indeks istiyor ve
+      // indeks olmadığından kaydı "Öğrenci güncellenirken hata oluştu" ile düşürüyordu.
+      const snapshot = await getDocs(
+        query(collection(db, 'reservations'), where('studentId', '==', studentId))
       )
-      
-      const snapshot = await getDocs(q)
-      const deletePromises = snapshot.docs.map(docSnap => deleteDoc(docSnap.ref))
-      await Promise.all(deletePromises)
-      
-      console.log(`✅ ${snapshot.docs.length} gelecekteki rezervasyon silindi (geçmiş korundu)`)
+      const futureLessons = snapshot.docs.filter(docSnap => {
+        const data = docSnap.data()
+        return data.groupSchedule === true && isOnOrAfterDay(data.date, today)
+      })
+      await Promise.all(futureLessons.map(docSnap => deleteDoc(docSnap.ref)))
+
+      console.log(`✅ ${futureLessons.length} gelecekteki rezervasyon silindi (geçmiş korundu)`)
       
       if (oldStudent.groupSchedule?.weeklyPlan) {
         await clearFutureCourtScheduleSlots(oldStudent)
@@ -3284,9 +3300,12 @@ const saveStudentChanges = async (): Promise<void> => {
     }
 
     // 4.5. Grup members array'ini güncelle
-    // Eski gruptan çıkar (grup kaldırıldıysa veya değiştirildiyse)
-    if (hadGroup && oldStudent.groupAssignment && (groupAssignment !== oldStudent.groupAssignment)) {
-      const oldGroupRef = doc(db, 'groups', oldStudent.groupAssignment)
+    // Eski gruptan çıkar (grup kaldırıldıysa veya değiştirildiyse); pasife
+    // alınıyorsa üyesi göründüğü TÜM gruplardan çıkar.
+    for (const leaveGroupId of groupIdsToLeave(
+      groups.value, studentId, oldStudent.groupAssignment, groupAssignment, goingInactive
+    )) {
+      const oldGroupRef = doc(db, 'groups', leaveGroupId)
       const oldGroupSnap = await getDoc(oldGroupRef)
 
       if (oldGroupSnap.exists()) {

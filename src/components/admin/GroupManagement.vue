@@ -471,6 +471,8 @@ import {
 } from '@/services/attendanceArchive'
 import { syncGroupSchedule, createFutureGroupReservations, skippedLessonsWarning } from '@/services/groupScheduleSync'
 import { groupToStudentFormat, courtToKFormat } from '@/utils/scheduleFormats'
+import { getReservationGroupId } from '@/utils/dailyReservationLimit'
+import { isOnOrAfterDay } from '@/utils/studentGroupExit'
 import type { ArchiveReason, AttendanceRecord } from '@/types/attendanceArchive'
 import {
   loadOccupiedSlots,
@@ -888,18 +890,19 @@ const deleteFutureMemberReservations = async (groupId: string, memberId: string)
     const today = new Date()
     today.setHours(0, 0, 0, 0)
     
-    const reservationsRef = collection(db, 'reservations')
-    
-    const q = query(
-        reservationsRef, 
-        where('groupId', '==', groupId),
-        where('studentId', '==', memberId),
-        where('date', '>=', today)
+    // Yalnız studentId ile sorgula; grup + tarih bellekte süzülür. Eski
+    // (groupId + studentId + date>=) sorgusu bileşik indeks istiyor, indeks
+    // olmadığından hata fırlatıyor ve aşağıdaki catch sessizce yutuyordu →
+    // gruptan çıkarılan üyenin gelecek dersleri hiç silinmiyordu.
+    const snapshot = await getDocs(
+        query(collection(db, 'reservations'), where('studentId', '==', memberId))
     )
-    
-    const snapshot = await getDocs(q)
-    
-    const deletePromises = snapshot.docs.map(async (resDoc) => {
+    const futureDocs = snapshot.docs.filter(resDoc => {
+        const data = resDoc.data()
+        return getReservationGroupId(data) === groupId && isOnOrAfterDay(data.date, today)
+    })
+
+    const deletePromises = futureDocs.map(async (resDoc) => {
         const data = resDoc.data()
         
         // 1. Doc sil
@@ -939,7 +942,7 @@ const deleteFutureMemberReservations = async (groupId: string, memberId: string)
     })
     
     await Promise.all(deletePromises)
-    console.log(`✅ Üye (${memberId}) için ${snapshot.docs.length} gelecek rezervasyon silindi`)
+    console.log(`✅ Üye (${memberId}) için ${futureDocs.length} gelecek rezervasyon silindi`)
     
   } catch (error) {
     console.error('Üye rezervasyonları silinirken hata:', error)

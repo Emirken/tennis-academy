@@ -168,6 +168,7 @@ import {
   reservationBanBlockedMessage,
   type BanUntilValue,
 } from '@/utils/reservationBan'
+import { INACTIVE_RESERVATION_MESSAGE } from '@/utils/studentGroupExit'
 
 // Rezervasyon başarıyla oluşturulduğunda ebeveyne haber verir (sayfa kendi
 // başarı dialogunu açar; dashboard dialog'u kapatıp takvimi yeniler).
@@ -241,6 +242,8 @@ const openReservationInfoText = computed(() => {
 // engel bitene kadar gönderemez (asıl zorlama firestore.rules). authStore.user
 // canlı dinlenir ve `now` tick'ler → engel konunca/dolunca form kendiliğinden güncellenir.
 const banMessage = computed(() => {
+  // Pasife alınan öğrenci rezervasyon yapamaz (asıl zorlama firestore.rules: isInactiveStudent).
+  if ((authStore.user as { status?: string } | null)?.status === 'inactive') return INACTIVE_RESERVATION_MESSAGE
   const until = (authStore.user as { reservationBanUntil?: BanUntilValue } | null)?.reservationBanUntil
   return isReservationBanActive(until, now.value) ? reservationBanBlockedMessage(until) : ''
 })

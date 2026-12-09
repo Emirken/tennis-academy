@@ -177,6 +177,23 @@ describe('Firestore Rules - Günde-bir kort rezervasyonu kilidi', () => {
             await assertSucceeds(book(STUDENT, DAY, 'r1'))
         })
 
+        // Pasife alınan öğrenci (users.status == 'inactive') rezervasyon yapamaz.
+        it('pasif öğrenci → reddedilir, kayıt YAZILMAZ', async () => {
+            await seed((db) => db.doc(`users/${STUDENT}`).update({ status: 'inactive' }))
+            await assertFails(book(STUDENT, DAY, 'r1'))
+            expect(await readAsAdmin('reservations/r1')).toBeUndefined()
+        })
+
+        it('yeniden aktife alınan öğrenci → başarılı', async () => {
+            await seed((db) => db.doc(`users/${STUDENT}`).update({ status: 'active' }))
+            await assertSucceeds(book(STUDENT, DAY, 'r1'))
+        })
+
+        it('pasif öğrenci kendi durumunu aktife çeviremez', async () => {
+            await seed((db) => db.doc(`users/${STUDENT}`).update({ status: 'inactive' }))
+            await assertFails(dbAs(STUDENT).doc(`users/${STUDENT}`).update({ status: 'active' }))
+        })
+
         it('öğrenci kendi rezervasyon engelini kaldıramaz/değiştiremez', async () => {
             await seed((db) => db.doc(`users/${STUDENT}`).update({
                 reservationBanUntil: new Date(Date.now() + 60 * 60 * 1000)

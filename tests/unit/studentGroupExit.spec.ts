@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest'
-import { resolveGroupExitOnSave } from '@/utils/studentGroupExit'
+import {
+  resolveGroupExitOnSave,
+  isGoingPassive,
+  passiveConfirmMessage,
+  isOnOrAfterDay,
+  groupIdsToLeave,
+} from '@/utils/studentGroupExit'
 
 // Grup türü sayılan üyelik anahtarları (membershipTypesStore.isGroupType taklidi)
 const GROUP_TYPES = ['adult_group', 'private_group_3_8', 'tennis_school_age']
@@ -108,5 +114,69 @@ describe('resolveGroupExitOnSave — grup öğrencisi pasife alınınca gruptan 
     expect(d.goingPassiveFromGroup).toBe(true)
     expect(d.effectiveGroupAssignment).toBeNull()
     expect(d.groupBeingRemoved).toBe(true)
+  })
+})
+
+describe('pasife alma — yardımcılar', () => {
+  it('basic öğrenci aynı kayıtta hem gruba hem pasife alınırsa: pasif kazanır', () => {
+    const d = resolveGroupExitOnSave({
+      oldMembershipType: 'basic',
+      oldGroupAssignment: null,
+      formMembershipType: 'adult_group',
+      formGroupAssignment: 'group-2',
+      newStatus: 'inactive',
+    }, isGroupMembership)
+
+    expect(d.effectiveMembershipType).toBe('basic')
+    expect(d.effectiveGroupAssignment).toBeNull()
+  })
+
+  it('isGoingPassive: yalnız inactive durumuna GEÇİŞTE true', () => {
+    expect(isGoingPassive('active', 'inactive')).toBe(true)
+    expect(isGoingPassive('approved', 'inactive')).toBe(true)
+    expect(isGoingPassive('inactive', 'inactive')).toBe(false)
+    expect(isGoingPassive('inactive', 'active')).toBe(false)
+    expect(isGoingPassive('active', 'active')).toBe(false)
+  })
+
+  it('onay metni grup çıkışını ve rezervasyon engelini söyler', () => {
+    const msg = passiveConfirmMessage('Ali Veli')
+    expect(msg).toContain('Ali Veli')
+    expect(msg).toContain('Tüm gruplardan çıkarılır')
+    expect(msg).toContain('rezervasyon yapamaz')
+  })
+
+  it('isOnOrAfterDay: Timestamp/Date/string — bugün dahil, dün hariç', () => {
+    const today = new Date(2026, 11, 9) // 9 Ara 2026 yerel gece yarısı
+    const ts = (d: Date) => ({ toDate: () => d })
+    expect(isOnOrAfterDay(ts(new Date(2026, 11, 9, 3)), today)).toBe(true)
+    expect(isOnOrAfterDay(new Date(2026, 11, 10), today)).toBe(true)
+    expect(isOnOrAfterDay('2026-12-09', today)).toBe(true)
+    expect(isOnOrAfterDay(ts(new Date(2026, 11, 8, 23)), today)).toBe(false)
+    expect(isOnOrAfterDay('2026-12-08', today)).toBe(false)
+    expect(isOnOrAfterDay(undefined, today)).toBe(false)
+  })
+
+  const groups = [
+    { id: 'g1', members: [{ id: 's1' }, { id: 's2' }] },
+    { id: 'g2', members: [{ id: 's1' }] },
+    { id: 'g3', members: [{ id: 's9' }] },
+    { id: 'g4', members: null },
+  ]
+
+  it('groupIdsToLeave: pasife alınınca üyesi olduğu TÜM gruplar', () => {
+    expect(groupIdsToLeave(groups, 's1', 'g1', null, true).sort()).toEqual(['g1', 'g2'])
+  })
+
+  it('groupIdsToLeave: members[] bayatsa da eski grup atanır', () => {
+    expect(groupIdsToLeave(groups, 's5', 'g3', null, true)).toEqual(['g3'])
+  })
+
+  it('groupIdsToLeave: aktif grup değişimi → yalnız eski grup', () => {
+    expect(groupIdsToLeave(groups, 's1', 'g1', 'g3', false)).toEqual(['g1'])
+  })
+
+  it('groupIdsToLeave: aktif + grup aynı → çıkış yok', () => {
+    expect(groupIdsToLeave(groups, 's1', 'g1', 'g1', false)).toEqual([])
   })
 })
