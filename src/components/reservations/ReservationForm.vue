@@ -169,6 +169,7 @@ import {
   type BanUntilValue,
 } from '@/utils/reservationBan'
 import { INACTIVE_RESERVATION_MESSAGE } from '@/utils/studentGroupExit'
+import { canSelfReserve, RESERVATION_MEMBERSHIP_MESSAGE } from '@/utils/reservationMembership'
 
 // Rezervasyon başarıyla oluşturulduğunda ebeveyne haber verir (sayfa kendi
 // başarı dialogunu açar; dashboard dialog'u kapatıp takvimi yeniler).
@@ -244,6 +245,10 @@ const openReservationInfoText = computed(() => {
 const banMessage = computed(() => {
   // Pasife alınan öğrenci rezervasyon yapamaz (asıl zorlama firestore.rules: isInactiveStudent).
   if ((authStore.user as { status?: string } | null)?.status === 'inactive') return INACTIVE_RESERVATION_MESSAGE
+  // Rezervasyon yalnız UTA PLUS üyelere açık (asıl zorlama firestore.rules: isReservationMember).
+  if (authStore.user?.role === 'student' && !canSelfReserve(authStore.user.membershipType)) {
+    return RESERVATION_MEMBERSHIP_MESSAGE
+  }
   const until = (authStore.user as { reservationBanUntil?: BanUntilValue } | null)?.reservationBanUntil
   return isReservationBanActive(until, now.value) ? reservationBanBlockedMessage(until) : ''
 })

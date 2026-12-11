@@ -143,8 +143,8 @@ describe('Firestore Rules - Günde-bir kort rezervasyonu kilidi', () => {
 
     beforeEach(async () => {
         await seed(async (db) => {
-            await db.doc(`users/${STUDENT}`).set({ role: 'student', groupAssignment: 'group_A' })
-            await db.doc(`users/${OTHER}`).set({ role: 'student' })
+            await db.doc(`users/${STUDENT}`).set({ role: 'student', groupAssignment: 'group_A', membershipType: 'plus' })
+            await db.doc(`users/${OTHER}`).set({ role: 'student', membershipType: 'plus' })
             await db.doc(`users/${ADMIN}`).set({ role: 'admin' })
         })
     })
@@ -175,6 +175,31 @@ describe('Firestore Rules - Günde-bir kort rezervasyonu kilidi', () => {
         it('engeli kaldırılmış (null) öğrenci → başarılı', async () => {
             await seed((db) => db.doc(`users/${STUDENT}`).update({ reservationBanUntil: null }))
             await assertSucceeds(book(STUDENT, DAY, 'r1'))
+        })
+
+        // Rezervasyon yalnız UTA PLUS (users.membershipType == 'plus') üyeye açık.
+        it.each([['basic'], ['adult_group'], [null]])(
+            'üyelik türü %s olan öğrenci → reddedilir, kayıt YAZILMAZ',
+            async (membershipType) => {
+                await seed((db) => db.doc(`users/${STUDENT}`).update({ membershipType }))
+                await assertFails(book(STUDENT, DAY, 'r1'))
+                expect(await readAsAdmin('reservations/r1')).toBeUndefined()
+            }
+        )
+
+        it('üyelik türü alanı hiç olmayan öğrenci → reddedilir', async () => {
+            await seed((db) => db.doc(`users/${STUDENT}`).set({ role: 'student' }))
+            await assertFails(book(STUDENT, DAY, 'r1'))
+        })
+
+        it('öğrenci kendi üyelik türünü plus yapamaz', async () => {
+            await seed((db) => db.doc(`users/${STUDENT}`).update({ membershipType: 'basic' }))
+            await assertFails(dbAs(STUDENT).doc(`users/${STUDENT}`).update({ membershipType: 'plus' }))
+        })
+
+        it('admin, plus olmayan öğrenci adına kort kiralaması açabilir', async () => {
+            await seed((db) => db.doc(`users/${STUDENT}`).update({ membershipType: 'basic' }))
+            await assertSucceeds(dbAs(ADMIN).doc('reservations/r1').set(rental(STUDENT, DAY)))
         })
 
         // Pasife alınan öğrenci (users.status == 'inactive') rezervasyon yapamaz.

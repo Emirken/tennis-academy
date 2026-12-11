@@ -226,6 +226,15 @@ service cloud.firestore {
                .data.get('status', '') == 'inactive';
     }
 
+    // Rezervasyon yalnız UTA PLUS üyelik türündeki (users.membershipType ==
+    // 'plus') öğrenciye açık — src/utils/reservationMembership.ts paritesi.
+    // membershipType'ı yalnız admin/boss yazabilir (isAllowedSelfUpdate ve
+    // isValidSelfRegistration listelerinde yok).
+    function isReservationMember() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid))
+               .data.get('membershipType', '') == 'plus';
+    }
+
     // Öğrencinin kendi adına açtığı, onay bekleyen kort kiralaması. Alan
     // listesi ReservationForm.vue'nun yazdığıyla birebir; tarih dateKey'e
     // bağlı ve sunucu saatine göre açık pencerede; aynı batch'te o günün
@@ -242,6 +251,7 @@ service cloud.firestore {
         isValidDateKey(d.get('dateKey', null)) &&
         d.get('date', null) == utcMidnightOf(d.dateKey) &&
         isInOpenReservationWindow(d.date, request.time) &&
+        isReservationMember() &&
         !isReservationBanned() &&
         !isInactiveStudent() &&
         existsAfter(dayLockPath(lockId)) &&
