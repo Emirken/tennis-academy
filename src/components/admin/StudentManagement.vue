@@ -338,9 +338,19 @@
                   >
                     {{ getMembershipDisplayName(item.membershipType) }}
                   </v-chip>
+                  <!-- UTA PLUS rezervasyon hakkı (üyelik türünden bağımsız) -->
+                  <v-chip
+                      v-if="item.reservationAccess"
+                      color="amber-darken-2"
+                      variant="flat"
+                      size="x-small"
+                      class="font-weight-bold mb-1"
+                  >
+                    UTA PLUS
+                  </v-chip>
                   <!-- Grup bilgisi -->
                   <v-chip
-                      v-if="isGroupMembership(item.membershipType) && item.groupAssignment"
+                      v-if="item.groupAssignment"
                       :color="getGroupStatusColor(item.membershipType, item.groupAssignment)"
                       variant="outlined"
                       size="x-small"
@@ -621,9 +631,19 @@
                         >
                           {{ getMembershipDisplayName(selectedStudent?.membershipType) }}
                         </v-chip>
+                        <v-chip
+                            v-if="selectedStudent?.reservationAccess"
+                            color="amber-darken-2"
+                            variant="flat"
+                            size="small"
+                            class="font-weight-bold ml-1"
+                            title="Kort rezervasyonu yapabilir"
+                        >
+                          UTA PLUS
+                        </v-chip>
                       </div>
                       <!-- Grup bilgisi gösterimi -->
-                      <div v-if="isGroupMembership(selectedStudent?.membershipType) && selectedStudent?.groupAssignment" class="info-item mb-3">
+                      <div v-if="selectedStudent?.groupAssignment" class="info-item mb-3">
                         <label class="info-label">Grup:</label>
                         <div class="d-flex align-center gap-2">
                           <v-chip
@@ -653,7 +673,7 @@
                         </div>
                       </div>
                       <!-- Grup programı gösterimi -->
-                      <div v-if="isGroupMembership(selectedStudent?.membershipType) && selectedStudent?.groupSchedule?.weeklyPlan?.length" class="info-item mb-3">
+                      <div v-if="(isGroupMembership(selectedStudent?.membershipType) || selectedStudent?.groupAssignment) && selectedStudent?.groupSchedule?.weeklyPlan?.length" class="info-item mb-3">
                         <label class="info-label">Haftalık Program:</label>
                         <div class="mt-2">
                           <v-chip
@@ -670,7 +690,7 @@
                         </div>
                       </div>
                       <!-- Özel ders haftalık program gösterimi (grup olmayan, basic olmayan üyelikler) -->
-                      <div v-if="!isGroupMembership(selectedStudent?.membershipType) && !isBasicMembership(selectedStudent?.membershipType) && selectedStudent?.weeklyPlan?.length" class="info-item mb-3">
+                      <div v-if="!selectedStudent?.groupAssignment && !isGroupMembership(selectedStudent?.membershipType) && !isBasicMembership(selectedStudent?.membershipType) && selectedStudent?.weeklyPlan?.length" class="info-item mb-3">
                         <label class="info-label">Haftalık Program:</label>
                         <div class="mt-2">
                           <v-chip
@@ -1086,6 +1106,17 @@
                   />
                 </v-list>
               </v-menu>
+              <!-- UTA PLUS rezervasyon hakkı: üyelik türünden/gruptan bağımsız aç-kapat -->
+              <v-btn
+                  class="ml-1"
+                  color="amber-darken-2"
+                  :variant="selectedStudent.reservationAccess ? 'flat' : 'tonal'"
+                  :loading="accessSaving"
+                  @click="handleToggleReservationAccess"
+              >
+                <v-icon :icon="selectedStudent.reservationAccess ? 'mdi-star-off' : 'mdi-star'" class="mr-1" />
+                {{ selectedStudent.reservationAccess ? "UTA PLUS'ı Kaldır" : 'UTA PLUS Ver' }}
+              </v-btn>
             </template>
             <v-spacer />
             <v-btn color="red" variant="text" @click="showStudentDetailsDialog = false">Kapat</v-btn>
@@ -1409,6 +1440,7 @@ import {
   resolveGroupExitOnSave,
   isGoingPassive,
   passiveConfirmMessage,
+  groupRemovalConfirmMessage,
   isOnOrAfterDay,
   groupIdsToLeave
 } from '@/utils/studentGroupExit'
@@ -1441,6 +1473,7 @@ import { buildCsv, downloadCsv } from '@/utils/csv'
 import type { ParentRelation } from '@/types/user'
 import { useScheduleSettings } from '@/composables/useScheduleSettings'
 import { applyReservationBan, clearReservationBan } from '@/services/reservationBan'
+import { grantsReservationAccess } from '@/utils/reservationMembership'
 import {
   RESERVATION_BAN_DAYS,
   formatBanUntil,
@@ -1500,6 +1533,8 @@ interface Student extends StudentRegistrationInfo {
   lastLoginAt?: Date
   // Rezervasyon engelinin bittiği an (yok/geçmiş → engel yok)
   reservationBanUntil?: Date | null
+  // UTA PLUS rezervasyon hakkı — üyelik türünden bağımsız (grup ezmez).
+  reservationAccess?: boolean
 }
 
 // Reactive state
@@ -1942,9 +1977,12 @@ const onGroupSelectionChange = (membershipType: string, groupId: string) => {
 // Üyelik türü değiştiğinde grup seçimini sıfırla
 const onMembershipTypeChange = () => {
   if (!isGroupMembership(editForm.value.membershipType)) {
+    // Formdaki program grubun programıysa (öğrenci gruptan çıkıyor) o da
+    // temizlenir; yoksa grubun slotları öğrenciye bireysel plan olarak yazılır.
+    const leavingGroup = !!editForm.value.groupAssignment
     editForm.value.groupAssignment = ''
     // Basic üyelikte haftalık programı temizle, diğerlerinde koru
-    if (isBasicMembership(editForm.value.membershipType)) {
+    if (leavingGroup || isBasicMembership(editForm.value.membershipType)) {
       editForm.value.weeklyPlan = []
     }
   } else {
@@ -2728,7 +2766,8 @@ const fetchStudents = async (): Promise<void> => {
             createdAt: data.createdAt?.toDate() || new Date(),
             updatedAt: data.updatedAt?.toDate() || new Date(),
             lastLoginAt: data.lastLoginAt?.toDate(),
-            reservationBanUntil: data.reservationBanUntil?.toDate?.() ?? null
+            reservationBanUntil: data.reservationBanUntil?.toDate?.() ?? null,
+            reservationAccess: data.reservationAccess === true
           }
 
           fetchedStudents.push(student)
@@ -2999,6 +3038,40 @@ const handleClearReservationBan = async () => {
   }
 }
 
+// UTA PLUS rezervasyon hakkı (users.reservationAccess). Üyelik türünden ve
+// gruptan bağımsızdır: grup senkronu membershipType'ı ezer ama bu alana
+// dokunmaz. Kural tarafı: alanı yalnız admin/boss yazabilir.
+const accessSaving = ref(false)
+
+const handleToggleReservationAccess = async () => {
+  const student = selectedStudent.value
+  if (!student || accessSaving.value) return
+  const enabled = !student.reservationAccess
+
+  accessSaving.value = true
+  try {
+    await updateDoc(doc(db, 'users', student.id), {
+      reservationAccess: enabled,
+      updatedAt: serverTimestamp()
+    })
+    // selectedStudent canlı snapshot'tan beslenmez → detay + liste elle güncellenir.
+    if (selectedStudent.value?.id === student.id) {
+      selectedStudent.value = { ...selectedStudent.value, reservationAccess: enabled }
+    }
+    const row = students.value.find(s => s.id === student.id)
+    if (row) row.reservationAccess = enabled
+    successMessage.value = enabled
+      ? 'UTA PLUS verildi: öğrenci kort rezervasyonu yapabilir'
+      : 'UTA PLUS kaldırıldı: öğrenci kort rezervasyonu yapamaz'
+  } catch (error) {
+    console.error('UTA PLUS hakkı güncellenemedi:', error)
+    successMessage.value = 'UTA PLUS hakkı güncellenemedi. Lütfen tekrar deneyin.'
+  } finally {
+    successSnackbar.value = true
+    accessSaving.value = false
+  }
+}
+
 const viewStudentDetails = (student: Student) => {
   console.log('Öğrenci detayları görüntüle:', student)
   selectedStudent.value = student
@@ -3012,7 +3085,10 @@ const viewStudentDetails = (student: Student) => {
 
 const toggleEditMode = async () => {
   if (!isEditMode.value && selectedStudent.value) {
-    const isGroup = isGroupMembership(selectedStudent.value.membershipType)
+    // Grup üyesi mi? Türe değil ATAMAYA bakılır: gruplar isGroupType=false
+    // türlerle de tanımlanır (özel paket, vip…); o üyenin programı da grubunkidir.
+    const isGroup =
+      isGroupMembership(selectedStudent.value.membershipType) || !!selectedStudent.value.groupAssignment
     let weeklyPlan: WeeklyPlan[] = []
 
     if (isGroup) {
@@ -3148,9 +3224,21 @@ const saveStudentChanges = async (): Promise<void> => {
     return
   }
 
+  // Pasife alma dışında gruptan çıkarma da sessiz olmasın (gelecek dersler silinir).
+  if (
+    groupExit.groupBeingRemoved &&
+    !goingInactive &&
+    !confirm(groupRemovalConfirmMessage(`${oldStudent.firstName} ${oldStudent.lastName}`))
+  ) {
+    return
+  }
+
   const effectiveMembershipType = groupExit.effectiveMembershipType
-  const isGroup = isGroupMembership(effectiveMembershipType)
   const groupAssignment:any = groupExit.effectiveGroupAssignment
+  // Grup üyesi mi? Türe değil ATAMAYA bakılır (grup-türü olmayan türle tanımlı
+  // grubun üyesi de grup öğrencisidir): groupSchedule korunur, bireysel
+  // weeklyPlan yazılmaz. Bkz. resolveGroupExitOnSave.
+  const isGroup = isGroupMembership(effectiveMembershipType) || !!groupAssignment
   const hadGroup = oldStudent.groupAssignment
   const hasGroup = groupAssignment
 
@@ -3185,11 +3273,9 @@ const saveStudentChanges = async (): Promise<void> => {
     const studentId = selectedStudent.value.id
     const groupSchedule:any = isGroup && groupAssignment ? { weeklyPlan: validWeeklyPlan } : null
 
-    const groupChanged = hadGroup && hasGroup &&
-        (groupAssignment !== oldStudent.groupAssignment ||
-            JSON.stringify(validWeeklyPlan) !== JSON.stringify(oldStudent.groupSchedule?.weeklyPlan || []))
-
-    // Haftalık program değişti mi - normalize ederek karşılaştır (Pazartesi/K1 vs monday/court-1 aynı sayılır)
+    // Haftalık program değişti mi - normalize ederek karşılaştır (Pazartesi/K1 vs monday/court-1 aynı sayılır).
+    // Ham JSON.stringify ile karşılaştırma YAPMA: Firestore map alanlarını rastgele sırayla
+    // döndürür; aynı program "değişti" sayılıp öğrencinin dersleri silinip yeniden yazılıyordu.
     const oldPlan = oldStudent.groupSchedule?.weeklyPlan || []
     const newPlanNormalized = normalizeForComparison(validWeeklyPlan)
     const oldPlanNormalized = normalizeForComparison(oldPlan)
@@ -3203,7 +3289,7 @@ const saveStudentChanges = async (): Promise<void> => {
     // 1. Program değiştiyse SADECE GELECEKTEKİ rezervasyonları sil (sync kullanılmayacaksa)
     // Sync kullanılacaksa syncGroupSchedule hepsini halleder
     // Pasife alınan öğrencinin (hangi grupta olursa olsun) gelecek grup dersleri de silinir.
-    if (((hadGroup && !hasGroup) || groupChanged || weeklyPlanActuallyChanged || goingInactive) && !willRunSync) {
+    if (((hadGroup && !hasGroup) || groupBeingChanged || weeklyPlanActuallyChanged || goingInactive) && !willRunSync) {
       console.log('🗑️ Öğrencinin GELECEKTEKİ grup rezervasyonları siliniyor...')
 
       const today = new Date()
@@ -3255,6 +3341,12 @@ const saveStudentChanges = async (): Promise<void> => {
     }
     const registrationPatch = buildRegistrationUpdate(editRegistration.value, oldStudent)
 
+    // Üyelik türü 'plus'a ÇEVRİLDİYSE rezervasyon hakkı da verilir (eski
+    // alışkanlık çalışsın). Yalnız geçişte; hak ayrı alandır, grup ezmez.
+    const accessPatch = grantsReservationAccess(oldStudent.membershipType, effectiveMembershipType)
+      ? { reservationAccess: true }
+      : {}
+
     const userDocRef = doc(db, 'users', studentId)
     await updateDoc(userDocRef, {
       firstName: editForm.value.firstName,
@@ -3264,6 +3356,7 @@ const saveStudentChanges = async (): Promise<void> => {
       emergencyContact: editForm.value.emergencyContact,
       ...parentPatch,
       ...registrationPatch,
+      ...accessPatch,
       membershipType: effectiveMembershipType,
       groupAssignment,
       groupSchedule,
@@ -3278,7 +3371,11 @@ const saveStudentChanges = async (): Promise<void> => {
     const skippedSlots: string[] = []
 
     // 3. Yeni grup rezervasyonları oluştur (sync kullanılmayacaksa - tek öğrenci için)
-    if (groupSchedule && validWeeklyPlan.length > 0 && !willRunSync) {
+    // Yalnız 1. adım eskileri sildiyse ya da öğrenci gruba YENİ girdiyse: grup ve
+    // program değişmeden yapılan kayıtta (ör. telefon düzeltme) üretim, silinmemiş
+    // derslerin üstüne 12 aylık ÇİFT kayıt yazıyordu.
+    const lessonsNeedRegenerate = (!hadGroup && hasGroup) || groupBeingChanged || weeklyPlanActuallyChanged
+    if (groupSchedule && validWeeklyPlan.length > 0 && !willRunSync && lessonsNeedRegenerate) {
       await createGroupReservations({
         ...oldStudent,
         groupAssignment,
@@ -3357,6 +3454,7 @@ const saveStudentChanges = async (): Promise<void> => {
       address: editForm.value.address,
       emergencyContact: editForm.value.emergencyContact,
       ...readRegistrationInfo({ ...oldStudent, ...parentPatch, ...registrationPatch }),
+      ...accessPatch,
       membershipType: effectiveMembershipType,
       groupAssignment,
       groupSchedule,
@@ -3519,6 +3617,7 @@ const performStudentDelete = async (student: Student): Promise<void> => {
       emergencyContact: '',
       level: '',
       membershipType: '',
+      reservationAccess: false,
       groupAssignment: '',
       status: 'deleted',
       ...registrationWipePatch(),

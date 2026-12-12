@@ -226,13 +226,14 @@ service cloud.firestore {
                .data.get('status', '') == 'inactive';
     }
 
-    // Rezervasyon yalnız UTA PLUS üyelik türündeki (users.membershipType ==
-    // 'plus') öğrenciye açık — src/utils/reservationMembership.ts paritesi.
-    // membershipType'ı yalnız admin/boss yazabilir (isAllowedSelfUpdate ve
-    // isValidSelfRegistration listelerinde yok).
+    // Rezervasyon yalnız UTA PLUS hakkı olan (users.reservationAccess == true)
+    // öğrenciye açık — src/utils/reservationMembership.ts paritesi. Hak üyelik
+    // türünden BAĞIMSIZDIR (grup, membershipType'ı kendi türüyle ezer; hak
+    // ezilmesin). reservationAccess'i yalnız admin/boss yazabilir
+    // (isAllowedSelfUpdate ve isValidSelfRegistration listelerinde yok).
     function isReservationMember() {
       return get(/databases/$(database)/documents/users/$(request.auth.uid))
-               .data.get('membershipType', '') == 'plus';
+               .data.get('reservationAccess', false) == true;
     }
 
     // Öğrencinin kendi adına açtığı, onay bekleyen kort kiralaması. Alan

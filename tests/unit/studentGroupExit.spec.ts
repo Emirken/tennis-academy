@@ -117,6 +117,81 @@ describe('resolveGroupExitOnSave — grup öğrencisi pasife alınınca gruptan 
   })
 })
 
+// Canlıda grupların çoğu isGroupType=false bir türle tanımlı (private_package_1_8,
+// private_1_45, vip…). Gruptan çıkma kararı üyelik TÜRÜNE bakıyordu: böyle bir
+// grubun üyesi herhangi bir alan için düzenlenip kaydedilince gruptan düşüyor,
+// gelecek dersleri siliniyordu. Karar artık grup ATAMASINA dayanır.
+describe('resolveGroupExitOnSave — grup-türü olmayan türle tanımlı grubun üyesi', () => {
+  it('türü ve grubu değişmeden kaydedilirse: grupta KALIR', () => {
+    const d = resolveGroupExitOnSave({
+      oldMembershipType: 'private_package_1_8',
+      oldGroupAssignment: 'group-1',
+      formMembershipType: 'private_package_1_8',
+      formGroupAssignment: 'group-1',
+      newStatus: 'active',
+    }, isGroupMembership)
+
+    expect(d.effectiveMembershipType).toBe('private_package_1_8')
+    expect(d.effectiveGroupAssignment).toBe('group-1')
+    expect(d.groupBeingRemoved).toBe(false)
+  })
+
+  it('pasife alınınca: basic, grup yok, çıkarılıyor (tür grup-türü olmasa da)', () => {
+    const d = resolveGroupExitOnSave({
+      oldMembershipType: 'private_package_1_8',
+      oldGroupAssignment: 'group-1',
+      formMembershipType: 'private_package_1_8',
+      formGroupAssignment: 'group-1',
+      newStatus: 'inactive',
+    }, isGroupMembership)
+
+    expect(d.goingPassiveFromGroup).toBe(true)
+    expect(d.effectiveMembershipType).toBe('basic')
+    expect(d.effectiveGroupAssignment).toBeNull()
+    expect(d.groupBeingRemoved).toBe(true)
+  })
+
+  it('türü başka bir grup-dışı türe çevrilirse: gruptan çıkar (form ataması kalsa bile)', () => {
+    const d = resolveGroupExitOnSave({
+      oldMembershipType: 'private_package_1_8',
+      oldGroupAssignment: 'group-1',
+      formMembershipType: 'private_1_45',
+      formGroupAssignment: 'group-1',
+      newStatus: 'active',
+    }, isGroupMembership)
+
+    expect(d.effectiveGroupAssignment).toBeNull()
+    expect(d.groupBeingRemoved).toBe(true)
+  })
+
+  it('grup türündeki üye grup-dışı türe (ör. plus) çevrilirse: gruptan çıkar', () => {
+    const d = resolveGroupExitOnSave({
+      oldMembershipType: 'adult_group',
+      oldGroupAssignment: 'group-1',
+      formMembershipType: 'plus',
+      formGroupAssignment: '',
+      newStatus: 'active',
+    }, isGroupMembership)
+
+    expect(d.effectiveMembershipType).toBe('plus')
+    expect(d.effectiveGroupAssignment).toBeNull()
+    expect(d.groupBeingRemoved).toBe(true)
+  })
+
+  it('grupsuz özel ders öğrencisi: bayat form ataması gruba SOKMAZ', () => {
+    const d = resolveGroupExitOnSave({
+      oldMembershipType: 'private_1_45',
+      oldGroupAssignment: null,
+      formMembershipType: 'private_1_45',
+      formGroupAssignment: 'group-9',
+      newStatus: 'active',
+    }, isGroupMembership)
+
+    expect(d.effectiveGroupAssignment).toBeNull()
+    expect(d.groupBeingRemoved).toBe(false)
+  })
+})
+
 describe('pasife alma — yardımcılar', () => {
   it('basic öğrenci aynı kayıtta hem gruba hem pasife alınırsa: pasif kazanır', () => {
     const d = resolveGroupExitOnSave({

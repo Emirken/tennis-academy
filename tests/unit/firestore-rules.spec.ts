@@ -143,8 +143,8 @@ describe('Firestore Rules - Günde-bir kort rezervasyonu kilidi', () => {
 
     beforeEach(async () => {
         await seed(async (db) => {
-            await db.doc(`users/${STUDENT}`).set({ role: 'student', groupAssignment: 'group_A', membershipType: 'plus' })
-            await db.doc(`users/${OTHER}`).set({ role: 'student', membershipType: 'plus' })
+            await db.doc(`users/${STUDENT}`).set({ role: 'student', groupAssignment: 'group_A', membershipType: 'adult_group', reservationAccess: true })
+            await db.doc(`users/${OTHER}`).set({ role: 'student', reservationAccess: true })
             await db.doc(`users/${ADMIN}`).set({ role: 'admin' })
         })
     })
@@ -177,28 +177,37 @@ describe('Firestore Rules - Günde-bir kort rezervasyonu kilidi', () => {
             await assertSucceeds(book(STUDENT, DAY, 'r1'))
         })
 
-        // Rezervasyon yalnız UTA PLUS (users.membershipType == 'plus') üyeye açık.
-        it.each([['basic'], ['adult_group'], [null]])(
-            'üyelik türü %s olan öğrenci → reddedilir, kayıt YAZILMAZ',
-            async (membershipType) => {
-                await seed((db) => db.doc(`users/${STUDENT}`).update({ membershipType }))
+        // Rezervasyon yalnız UTA PLUS hakkı (users.reservationAccess == true) olana
+        // açık. Hak üyelik türünden bağımsızdır: beforeEach'teki öğrenci grup
+        // türünde (adult_group) + haklı — yukarıdaki başarılı testler bunu kanıtlar.
+        it.each([[false], [null], ['true']])(
+            'reservationAccess %s olan öğrenci → reddedilir, kayıt YAZILMAZ',
+            async (reservationAccess) => {
+                await seed((db) => db.doc(`users/${STUDENT}`).update({ reservationAccess }))
                 await assertFails(book(STUDENT, DAY, 'r1'))
                 expect(await readAsAdmin('reservations/r1')).toBeUndefined()
             }
         )
 
-        it('üyelik türü alanı hiç olmayan öğrenci → reddedilir', async () => {
-            await seed((db) => db.doc(`users/${STUDENT}`).set({ role: 'student' }))
+        it("üyelik türü 'plus' ama hak alanı yok → reddedilir (tür tek başına yetmez)", async () => {
+            await seed((db) => db.doc(`users/${STUDENT}`).set({ role: 'student', membershipType: 'plus' }))
             await assertFails(book(STUDENT, DAY, 'r1'))
         })
 
-        it('öğrenci kendi üyelik türünü plus yapamaz', async () => {
-            await seed((db) => db.doc(`users/${STUDENT}`).update({ membershipType: 'basic' }))
-            await assertFails(dbAs(STUDENT).doc(`users/${STUDENT}`).update({ membershipType: 'plus' }))
+        it('öğrenci kendine rezervasyon hakkı veremez', async () => {
+            await seed((db) => db.doc(`users/${STUDENT}`).update({ reservationAccess: false }))
+            await assertFails(dbAs(STUDENT).doc(`users/${STUDENT}`).update({ reservationAccess: true }))
         })
 
-        it('admin, plus olmayan öğrenci adına kort kiralaması açabilir', async () => {
-            await seed((db) => db.doc(`users/${STUDENT}`).update({ membershipType: 'basic' }))
+        it('admin öğrenciye rezervasyon hakkı verip kaldırabilir', async () => {
+            await assertSucceeds(dbAs(ADMIN).doc(`users/${STUDENT}`).update({ reservationAccess: false }))
+            await assertFails(book(STUDENT, DAY, 'r1'))
+            await assertSucceeds(dbAs(ADMIN).doc(`users/${STUDENT}`).update({ reservationAccess: true }))
+            await assertSucceeds(book(STUDENT, DAY, 'r1'))
+        })
+
+        it('admin, hakkı olmayan öğrenci adına kort kiralaması açabilir', async () => {
+            await seed((db) => db.doc(`users/${STUDENT}`).update({ reservationAccess: false }))
             await assertSucceeds(dbAs(ADMIN).doc('reservations/r1').set(rental(STUDENT, DAY)))
         })
 
@@ -841,6 +850,7 @@ describe('Firestore Rules - users yetki alanları', () => {
             await assertFails(ref.set(storeRegistration(NEW_USER, { status: 'approved' })))
             await assertFails(ref.set(storeRegistration(NEW_USER, { status: 'active' })))
             await assertFails(ref.set(storeRegistration(NEW_USER, { membershipType: 'premium' })))
+            await assertFails(ref.set(storeRegistration(NEW_USER, { reservationAccess: true })))
             await assertFails(ref.set(storeRegistration(NEW_USER, { groupAssignment: 'group_A' })))
             await assertFails(ref.set(storeRegistration(NEW_USER, { mustResetPassword: false })))
             await assertFails(ref.set(storeRegistration(NEW_USER, { deleted: false })))

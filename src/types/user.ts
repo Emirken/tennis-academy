@@ -57,6 +57,8 @@ export interface User {
     updatedAt: Date
     lastLoginAt?: Date
     membershipType?: string
+    // UTA PLUS rezervasyon hakkı — üyelik türünden bağımsız; yalnız admin/boss yazar.
+    reservationAccess?: boolean
     // Admin geçici şifre atadığında true; öğrenci kalıcı şifre belirleyince false
     mustResetPassword?: boolean
 }

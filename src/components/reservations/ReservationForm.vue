@@ -246,7 +246,7 @@ const banMessage = computed(() => {
   // Pasife alınan öğrenci rezervasyon yapamaz (asıl zorlama firestore.rules: isInactiveStudent).
   if ((authStore.user as { status?: string } | null)?.status === 'inactive') return INACTIVE_RESERVATION_MESSAGE
   // Rezervasyon yalnız UTA PLUS üyelere açık (asıl zorlama firestore.rules: isReservationMember).
-  if (authStore.user?.role === 'student' && !canSelfReserve(authStore.user.membershipType)) {
+  if (authStore.user?.role === 'student' && !canSelfReserve(authStore.user)) {
     return RESERVATION_MEMBERSHIP_MESSAGE
   }
   const until = (authStore.user as { reservationBanUntil?: BanUntilValue } | null)?.reservationBanUntil

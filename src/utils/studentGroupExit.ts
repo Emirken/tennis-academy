@@ -27,19 +27,21 @@ export interface GroupExitDecision {
 /**
  * Bir grup öğrencisi pasife alınınca gruptan çıkarma kararını üretir.
  *
- * Pasife alma kuralı: yeni durum 'inactive' VE öğrenci eskiden bir grup türünde
- * VE bir gruba atanmışsa → üyelik 'basic'e çekilir, grup ataması temizlenir.
- * Bu durumda yeni grup seçimi yapılmış olsa bile pasif kazanır (grup atanmaz).
+ * Pasife alma kuralı: yeni durum 'inactive' VE öğrenci bir gruba atanmışsa →
+ * üyelik 'basic'e çekilir, grup ataması temizlenir. Bu durumda yeni grup seçimi
+ * yapılmış olsa bile pasif kazanır (grup atanmaz).
+ *
+ * "Grupta mı?" sorusu üyelik TÜRÜNE değil grup ATAMASINA bakar: gruplar
+ * isGroupType=false türlerle de tanımlanır (özel paket, vip…). Eskiden tür
+ * grup-türü değilse atama null'lanıyor, böyle bir grubun üyesi herhangi bir
+ * alan için kaydedilince gruptan düşüp gelecek derslerini kaybediyordu.
  */
 export function resolveGroupExitOnSave(
   input: GroupExitInput,
   isGroupMembership: (t?: string | null) => boolean
 ): GroupExitDecision {
   const goingInactive = input.newStatus === 'inactive'
-  const goingPassiveFromGroup =
-    goingInactive &&
-    isGroupMembership(input.oldMembershipType) &&
-    !!input.oldGroupAssignment
+  const goingPassiveFromGroup = goingInactive && !!input.oldGroupAssignment
 
   // Pasif öğrenci hiçbir grupta olamaz: formda grup türü seçilmiş olsa bile
   // (ör. basic öğrenci aynı kayıtta hem gruba hem pasife alınırsa) basic'e çekilir.
@@ -49,8 +51,15 @@ export function resolveGroupExitOnSave(
       ? 'basic'
       : formMembershipType
 
-  const isGroup = isGroupMembership(effectiveMembershipType)
-  const effectiveGroupAssignment = isGroup
+  // Formdaki atama geçerli sayılır: (a) tür grup türüyse (grup seçimi formda
+  // görünür), ya da (b) öğrenci zaten bir gruptaydı ve türü DEĞİŞMEDİYSE
+  // (grup-dışı türde grup seçimi formda yok; mevcut atama korunur). Tür
+  // grup-dışı başka bir türe çevrildiyse öğrenci gruptan çıkar.
+  const keepsGroup =
+    !goingInactive &&
+    (isGroupMembership(effectiveMembershipType) ||
+      (!!input.oldGroupAssignment && formMembershipType === (input.oldMembershipType || 'basic')))
+  const effectiveGroupAssignment = keepsGroup
     ? (input.formGroupAssignment || null)
     : null
 
@@ -78,6 +87,24 @@ export function passiveConfirmMessage(fullName: string): string {
     '• Tüm gruplardan çıkarılır',
     '• Gelecek grup dersleri silinir',
     '• Pasif olduğu sürece rezervasyon yapamaz',
+  ].join('\n')
+}
+
+/**
+ * Kayıt, öğrenciyi (pasife alma DIŞINDA) gruptan çıkaracaksa admin'e gösterilen
+ * onay metni. Eskiden üyelik türü grup-dışı bir türe (ör. UTA PLUS) çevrilince
+ * öğrenci uyarısız gruptan düşüyor, gelecek dersleri siliniyordu.
+ */
+export function groupRemovalConfirmMessage(fullName: string): string {
+  return [
+    `${fullName} gruptan çıkarılsın mı?`,
+    '',
+    'Seçilen üyelik türüyle grup ataması kaldırılır:',
+    '• Gruptan çıkarılır',
+    '• Gelecek grup dersleri silinir',
+    '',
+    'Yalnızca rezervasyon hakkı vermek istiyorsanız İptal deyip profildeki',
+    '"UTA PLUS Ver" butonunu kullanın; grup üyeliği korunur.',
   ].join('\n')
 }
 
