@@ -19,7 +19,7 @@ import {
 } from 'firebase/firestore'
 import { db } from '@/services/firebase'
 import { dayToTurkish, courtToKFormat, courtFromKFormat, groupToStudentFormat, type ScheduleSlotBase } from '@/utils/scheduleFormats'
-import { isLessonDoc, normalizeReservationDate, type RawReservationDoc } from '@/utils/dailyReservationLimit'
+import { isLessonDoc, getReservationGroupId, normalizeReservationDate, type RawReservationDoc } from '@/utils/dailyReservationLimit'
 import { fetchReservationsInRange, findSlotConflict } from '@/services/courtAvailability'
 import { dateBlockStatusForCourt, type RecurringCourtBlock } from '@/utils/recurringCourtBlocks'
 import { fetchRecurringBlocks } from '@/services/recurringBlocks'
@@ -294,6 +294,16 @@ function getLessonDuration(membershipType: string): number {
 }
 
 /**
+ * Grup dersinin doküman id'si: grup + öğrenci + gün + saat + kort. Aynı ders her
+ * zaman aynı dokümandır; ders üretimi aynı anda iki kez koşsa (art arda tık, iki
+ * sekme, Gruplar açılış onarımı ile kayıt yarışı) ikinci yazım kopya açamaz.
+ * Canlı iz (2026-09-23): rastgele id'yle 10 saniyede aynı derslerden 12 kopya.
+ */
+export function groupLessonDocId(groupId: string, studentId: string, dateKey: string, time: string, court: string): string {
+  return [groupId, studentId, dateKey, time.replace(':', ''), courtToKFormat(court)].join('_')
+}
+
+/**
  * Create future group reservations for all members.
  * Uses writeBatch to avoid overwhelming Firestore with sequential operations.
  * Aggregates courtSchedule reads/writes per date (one read + one write per date).
@@ -340,12 +350,27 @@ export async function createFutureGroupReservations(
   // olan güne ders YAZILMAZ — kiralama önce alınmıştır. Canlı olay (5 Ara 2026):
   // yeni grup, iki saat önce onaylanmış kiralamanın üstüne ders üretti. Okuma
   // hatasında periyodik guard ile aynı taraf: dersler üretilir.
-  let rentals: RawReservationDoc[] = []
+  let inRange: RawReservationDoc[] = []
   try {
-    rentals = (await fetchReservationsInRange(today, endWindow)).filter(r => !isLessonDoc(r))
+    inRange = await fetchReservationsInRange(today, endWindow)
   } catch (e) {
     console.error('Kort kiralamaları okunamadı (guard devre dışı):', e)
   }
+  const rentals = inRange.filter(r => !isLessonDoc(r))
+  // Bu grubun penceredeki VAR OLAN dersleri (iptal dahil) yeniden yazılmaz: kopya
+  // açılmaz, iptal edilen ders de geri gelmez. Eski kayıtlar rastgele id'li ve
+  // court-1 biçimli olabilir; karşılaştırma normalize edilmiş anahtarla yapılır.
+  const existingLessons = new Set(
+    inRange
+      .filter(r => getReservationGroupId(r) === groupId)
+      .map(r => groupLessonDocId(
+        groupId,
+        String(r.studentId ?? ''),
+        normalizeReservationDate(r.date) ?? '',
+        String(r.startTime ?? ''),
+        String(r.courtId ?? '')
+      ))
+  )
   const skippedSlots = new Set<string>()
   const localYmdOf = (d: Date): string => {
     const y = d.getFullYear()
@@ -355,7 +380,7 @@ export async function createFutureGroupReservations(
   }
 
   // Phase 1: Collect all reservation data and courtSchedule slot updates in memory
-  const pendingReservations: Array<{ data: Record<string, any> }> = []
+  const pendingReservations: Array<{ id: string; data: Record<string, any> }> = []
   // dateString -> courtId -> time -> slot metadata
   const courtUpdates = new Map<string, Map<string, Map<string, Record<string, any>>>>()
 
@@ -394,7 +419,11 @@ export async function createFutureGroupReservations(
       }
 
       for (const member of validMembers) {
+        const id = groupLessonDocId(groupId, member.id, dateKey, slot.time, slot.court)
+        if (existingLessons.has(id)) continue
+
         pendingReservations.push({
+          id,
           data: {
             date: Timestamp.fromDate(startDateTime),
             courtId: slot.court,
@@ -488,9 +517,8 @@ export async function createFutureGroupReservations(
     }
   }
 
-  for (const { data } of pendingReservations) {
-    const resRef = doc(collection(db, 'reservations'))
-    batch.set(resRef, data)
+  for (const { id, data } of pendingReservations) {
+    batch.set(doc(db, 'reservations', id), data)
     opCount++
     if (opCount >= BATCH_LIMIT) await flushBatch()
   }

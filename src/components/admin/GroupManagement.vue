@@ -307,7 +307,7 @@
         <v-card-actions class="px-6 py-4">
           <v-spacer></v-spacer>
           <v-btn variant="text" @click="closeGroupDialog">İptal</v-btn>
-          <v-btn color="primary" @click="saveGroup">
+          <v-btn color="primary" :loading="saving" @click="runSave(saveGroup)">
             {{ editingGroup ? 'Güncelle' : 'Oluştur' }}
           </v-btn>
         </v-card-actions>
@@ -356,7 +356,8 @@
                 </v-autocomplete>
                 <v-btn
                     color="primary"
-                    @click="addMemberToGroup"
+                    :loading="saving"
+                    @click="runSave(addMemberToGroup)"
                     :disabled="!selectedMemberToAdd || isGroupFull"
                 >
                   Ekle
@@ -470,6 +471,7 @@ import {
   exportGroupAttendanceToExcel
 } from '@/services/attendanceArchive'
 import { syncGroupSchedule, createFutureGroupReservations, skippedLessonsWarning } from '@/services/groupScheduleSync'
+import { useSingleFlight } from '@/utils/singleFlight'
 import { groupToStudentFormat, courtToKFormat } from '@/utils/scheduleFormats'
 import { getReservationGroupId } from '@/utils/dailyReservationLimit'
 import { isOnOrAfterDay } from '@/utils/studentGroupExit'
@@ -526,6 +528,8 @@ const membersDialog = ref(false)
 const editingGroup = ref<Group | null>(null)
 const selectedGroup = ref<Group | null>(null)
 const selectedMemberToAdd = ref<string | null>(null)
+// Kayıt ve üye ekleme aynı anda tek kez çalışır (çift tık aynı dersleri iki kez yazıyordu).
+const { busy: saving, run: runSave } = useSingleFlight()
 
 // Yoklama arşivleme state'leri
 const showArchiveWarningDialog = ref(false)
