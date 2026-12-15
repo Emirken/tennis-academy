@@ -12,6 +12,9 @@
          Global olduğu için kullanıcı hangi sayfada olursa olsun gösterilir ve
          şifre belirlenene kadar kapatılamaz. -->
     <ForcePasswordReset />
+
+    <!-- Tek seferlik duyuru (sistem güncellemesi); "Anladım" sonrası bir daha açılmaz. -->
+    <AnnouncementDialog />
   </v-app>
 </template>
 
@@ -19,6 +22,7 @@
 import AppHeader from '@/components/common/AppHeader.vue'
 import AppFooter from '@/components/common/AppFooter.vue'
 import ForcePasswordReset from '@/components/common/ForcePasswordReset.vue'
+import AnnouncementDialog from '@/components/common/AnnouncementDialog.vue'
 </script>
 
 <style>
